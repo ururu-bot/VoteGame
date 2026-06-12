@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI画像クイズ - 司会者</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap wide">
+  <header class="bar">
+    <h1>🎨 AI画像クイズ(司会者画面)</h1>
+    <span class="room">ルーム: <span id="room-label"></span></span>
+    <span class="spacer"></span>
+    <span id="conn-dot" title="未接続"></span>
+  </header>
+
+  <!-- ===== 設定 ===== -->
+  <section id="view-setup">
+    <div class="panel">
+      <h2>1. モデル名(選択肢)</h2>
+      <p class="muted">出席者に表示される4つの選択肢です。自由に書き換えられます。</p>
+      <div class="setup-grid" id="model-inputs"></div>
+    </div>
+
+    <div class="panel">
+      <h2>2. 問題(画像と正解)</h2>
+      <p class="muted">
+        画像のURLを入力してください。このリポジトリの images/ フォルダに 1.png〜4.png を置いた場合は
+        初期値のままでOKです(プレビューで確認できます)。
+      </p>
+      <div class="setup-grid" id="question-inputs"></div>
+    </div>
+
+    <div class="panel">
+      <h2>3. 開始</h2>
+      <p class="muted">
+        ルームコード: <b id="room-label2"></b>
+        <button class="ghost" id="regen-room" style="padding:6px 12px;font-size:0.85rem">コードを再生成</button>
+      </p>
+      <div class="controls">
+        <button id="test-conn">📡 接続テスト</button>
+        <button class="primary" id="open-lobby">▶ ロビーを開く(QRコード表示)</button>
+      </div>
+      <p id="test-result" class="muted" style="margin-top:8px"></p>
+    </div>
+  </section>
+
+  <!-- ===== ロビー ===== -->
+  <section id="view-lobby" class="hidden">
+    <div class="panel center">
+      <h2>📱 スマホで参加してください!</h2>
+      <div id="qrcode"></div>
+      <p class="join-url" id="join-url"></p>
+      <p class="muted">QRコードを読み取るか、URLにアクセス(ルームコード: <b id="room-label3"></b>)</p>
+    </div>
+    <div class="panel">
+      <div class="big">参加者: <span id="lobby-count">0</span>人</div>
+      <div class="chips" id="lobby-chips"></div>
+      <div class="controls">
+        <button class="ghost" id="back-setup">← 設定に戻る</button>
+        <button class="primary" id="start-q1">▶ 第1問 スタート!</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 出題 ===== -->
+  <section id="view-quiz" class="hidden">
+    <div class="stage">
+      <div class="panel">
+        <div class="qtitle" id="p-q-title"></div>
+        <div class="qsub">この画像を生成したAIモデルはどれ?</div>
+        <img class="quiz-img" id="p-q-img" alt="クイズ画像">
+      </div>
+      <div class="panel">
+        <div id="vote-live">
+          <p class="center muted big">ただいま投票受付中…</p>
+          <div class="vote-counter"><span id="vote-count">0</span><span style="font-size:1.6rem"> 票</span></div>
+          <p class="center muted">参加者 <span id="quiz-participants">0</span>人</p>
+        </div>
+        <div id="bars-block" class="hidden">
+          <h2 id="bars-title">投票結果</h2>
+          <div class="bars" id="bars"></div>
+          <p id="reveal-text" class="result-banner ok hidden"></p>
+        </div>
+        <div class="controls" id="quiz-controls"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 最終結果 ===== -->
+  <section id="view-end" class="hidden">
+    <div class="stage">
+      <div class="panel">
+        <h2>🏆 成績ランキング</h2>
+        <table class="rank" id="rank-table"></table>
+      </div>
+      <div class="panel">
+        <h2>正解まとめ</h2>
+        <div id="answer-recap"></div>
+        <div class="controls">
+          <button class="ghost" id="restart">🔄 新しいルームで最初から</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script src="vendor/qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------- 永続化 ---------- */
+  let room = localStorage.getItem('vg_p_room');
+  if (!room) { room = genRoomCode(); localStorage.setItem('vg_p_room', room); }
+  let g = parseInt(localStorage.getItem('vg_p_g') || '1', 10);
+
+  let cfg;
+  try { cfg = JSON.parse(localStorage.getItem('vg_p_cfg')); } catch (e) { cfg = null; }
+  if (!cfg || !cfg.models || cfg.models.length !== N_QUESTIONS) {
+    cfg = {
+      models: DEFAULT_MODELS.slice(),
+      imgs: ['images/1.png', 'images/2.png', 'images/3.png', 'images/4.png'],
+      ans: [0, 1, 2, 3],
+    };
+  }
+  function saveCfg() { localStorage.setItem('vg_p_cfg', JSON.stringify(cfg)); }
+
+  /* ---------- 進行状態 ---------- */
+  let phase = 'setup';   // setup | lobby | vote | closed | reveal | end
+  let q = 0;
+  let v = 0;             // 状態のバージョン(タイムスタンプ)
+  const participants = new Map();          // id -> name
+  const votes = [];                        // q -> Map(id -> choice)
+  for (let i = 0; i < N_QUESTIONS; i++) votes.push(new Map());
+  let pongWaiter = null;
+
+  /* ---------- 通信 ---------- */
+  function broadcast() {
+    v = Math.max(Date.now(), v + 1);
+    const msg = { t: 's', v: v, g: g, phase: phase, q: q,
+      cfg: { models: cfg.models, imgs: cfg.imgs } };
+    if (phase === 'reveal') msg.a = cfg.ans[q];
+    if (phase === 'end') msg.ans = cfg.ans;
+    publish(room, msg);
+  }
+
+  function connect() {
+    subscribe(room, (msg) => {
+      if (msg.t === 'j' && msg.id) {
+        participants.set(msg.id, msg.n || '?');
+        renderCounts();
+      } else if (msg.t === 'v' && msg.id) {
+        participants.set(msg.id, msg.n || '?');
+        if (msg.g === g && msg.q === q && phase === 'vote' && msg.c >= 0 && msg.c < N_QUESTIONS) {
+          votes[msg.q].set(msg.id, msg.c);
+        }
+        renderCounts();
+      } else if (msg.t === 's') {
+        /* 自分の状態のエコー: リロード後の復元に使う */
+        if (msg.v > v && msg.g === g) {
+          v = msg.v; phase = msg.phase; q = msg.q;
+          renderView();
+        }
+      } else if (msg.t === 'pong' || msg.t === 'ping') {
+        if (pongWaiter) { pongWaiter(); pongWaiter = null; }
+      }
+    }, setConnDot);
+  }
+
+  /* ---------- 設定画面 ---------- */
+  function renderSetup() {
+    const mi = $('model-inputs');
+    mi.innerHTML = '';
+    cfg.models.forEach((m, i) => {
+      const d = document.createElement('div');
+      d.className = 'setup-card';
+      d.innerHTML = '<label class="field">選択肢 ' + 'ABCD'[i] + '</label>';
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.value = m;
+      inp.addEventListener('input', () => {
+        cfg.models[i] = inp.value; saveCfg(); refreshAnswerSelects();
+      });
+      d.appendChild(inp);
+      mi.appendChild(d);
+    });
+
+    const qi = $('question-inputs');
+    qi.innerHTML = '';
+    cfg.imgs.forEach((u, i) => {
+      const d = document.createElement('div');
+      d.className = 'setup-card';
+      d.innerHTML = '<label class="field">第' + (i + 1) + '問の画像URL</label>';
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.value = u; inp.placeholder = 'https://… または images/' + (i + 1) + '.png';
+      const status = document.createElement('p');
+      status.className = 'img-status';
+      const img = document.createElement('img');
+      img.className = 'thumb';
+      function check() {
+        const val = inp.value.trim();
+        if (!val) { status.textContent = ''; img.classList.remove('show'); return; }
+        img.src = val;
+        img.onload = () => { img.classList.add('show'); status.textContent = '✅ 画像を読み込めました'; status.className = 'img-status ok'; };
+        img.onerror = () => { img.classList.remove('show'); status.textContent = '❌ 画像を読み込めません(URLを確認)'; status.className = 'img-status ng'; };
+      }
+      inp.addEventListener('change', () => { cfg.imgs[i] = inp.value.trim(); saveCfg(); check(); });
+      const lab = document.createElement('label');
+      lab.className = 'field'; lab.textContent = '正解のモデル';
+      const sel = document.createElement('select');
+      sel.dataset.qi = i;
+      sel.addEventListener('change', () => { cfg.ans[i] = parseInt(sel.value, 10); saveCfg(); });
+      d.appendChild(inp); d.appendChild(status); d.appendChild(img);
+      d.appendChild(lab); d.appendChild(sel);
+      qi.appendChild(d);
+      check();
+    });
+    refreshAnswerSelects();
+  }
+
+  function refreshAnswerSelects() {
+    document.querySelectorAll('select[data-qi]').forEach((sel) => {
+      const i = parseInt(sel.dataset.qi, 10);
+      sel.innerHTML = cfg.models.map((m, j) =>
+        '<option value="' + j + '"' + (cfg.ans[i] === j ? ' selected' : '') + '>' +
+        'ABCD'[j] + ': ' + esc(m) + '</option>').join('');
+    });
+  }
+
+  /* ---------- 画面切替 ---------- */
+  function show(id) {
+    ['view-setup', 'view-lobby', 'view-quiz', 'view-end'].forEach((x) =>
+      $(x).classList.toggle('hidden', x !== id));
+  }
+
+  function renderView() {
+    if (phase === 'setup') { show('view-setup'); }
+    else if (phase === 'lobby') { show('view-lobby'); renderLobby(); }
+    else if (phase === 'end') { show('view-end'); renderEnd(); }
+    else { show('view-quiz'); renderQuiz(); }
+  }
+
+  /* ---------- ロビー ---------- */
+  function joinUrl() {
+    return new URL('.', location.href).href + '?room=' + room;
+  }
+
+  function renderLobby() {
+    const url = joinUrl();
+    $('join-url').textContent = url;
+    const qr = $('qrcode');
+    qr.innerHTML = '';
+    try {
+      const code = qrcode(0, 'M');
+      code.addData(url);
+      code.make();
+      qr.innerHTML = code.createImgTag(6, 8);
+    } catch (e) {
+      qr.textContent = 'QR生成エラー: URLを直接共有してください';
+    }
+    renderCounts();
+  }
+
+  function renderCounts() {
+    $('lobby-count').textContent = participants.size;
+    const chips = $('lobby-chips');
+    chips.innerHTML = '';
+    [...participants.values()].slice(0, 60).forEach((n) => {
+      const c = document.createElement('span');
+      c.className = 'chip'; c.textContent = n;
+      chips.appendChild(c);
+    });
+    $('quiz-participants').textContent = participants.size;
+    $('vote-count').textContent = votes[q] ? votes[q].size : 0;
+    if (phase === 'closed' || phase === 'reveal') renderBars(false);
+  }
+
+  /* ---------- 出題 ---------- */
+  function renderQuiz() {
+    $('p-q-title').textContent = '第' + (q + 1) + '問';
+    $('p-q-img').src = cfg.imgs[q] || '';
+    $('vote-live').classList.toggle('hidden', phase !== 'vote');
+    $('bars-block').classList.toggle('hidden', phase === 'vote');
+    if (phase !== 'vote') renderBars(true);
+    renderControls();
+    renderCounts();
+  }
+
+  function renderBars(animate) {
+    const tally = [0, 0, 0, 0];
+    votes[q].forEach((c) => { tally[c]++; });
+    const realTotal = tally.reduce((a, b) => a + b, 0);
+    const total = realTotal || 1;
+    const box = $('bars');
+    box.innerHTML = '';
+    cfg.models.forEach((m, i) => {
+      const row = document.createElement('div');
+      row.className = 'bar-row';
+      if (phase === 'reveal') {
+        if (i === cfg.ans[q]) row.classList.add('correct');
+        else row.classList.add('dim');
+      }
+      row.innerHTML =
+        '<div class="bar-label">' + 'ABCD'[i] + ': ' + esc(m) + '</div>' +
+        '<div class="bar-track"><div class="bar-fill" style="background:' + CHOICE_COLORS[i] + '"></div></div>' +
+        '<div class="bar-count">' + tally[i] + '票</div>';
+      box.appendChild(row);
+      const fill = row.querySelector('.bar-fill');
+      const w = Math.round((tally[i] / total) * 100) + '%';
+      if (animate) requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = w; }));
+      else fill.style.width = w;
+    });
+    $('bars-title').textContent = phase === 'reveal' ? '正解発表!' : '投票結果(' + realTotal + '票)';
+    const rt = $('reveal-text');
+    if (phase === 'reveal') {
+      rt.classList.remove('hidden');
+      rt.textContent = '正解は「' + cfg.models[cfg.ans[q]] + '」でした!';
+      if (animate) { rt.classList.remove('reveal-flash'); void rt.offsetWidth; rt.classList.add('reveal-flash'); }
+    } else {
+      rt.classList.add('hidden');
+    }
+  }
+
+  function renderControls() {
+    const c = $('quiz-controls');
+    c.innerHTML = '';
+    function btn(label, cls, fn) {
+      const b = document.createElement('button');
+      b.textContent = label; b.className = cls;
+      b.addEventListener('click', fn);
+      c.appendChild(b);
+    }
+    if (phase === 'vote') {
+      btn('🔔 投票を締め切る', 'primary', () => { phase = 'closed'; broadcast(); renderView(); });
+    } else if (phase === 'closed') {
+      btn('🎉 正解を発表する', 'primary', () => { phase = 'reveal'; broadcast(); renderView(); });
+    } else if (phase === 'reveal') {
+      if (q < N_QUESTIONS - 1) {
+        btn('▶ 第' + (q + 2) + '問へ', 'primary', () => { q++; phase = 'vote'; broadcast(); renderView(); });
+      } else {
+        btn('🏆 最終結果発表へ', 'primary', () => { phase = 'end'; broadcast(); renderView(); });
+      }
+    }
+  }
+
+  /* ---------- 最終結果 ---------- */
+  function renderEnd() {
+    const scores = new Map();
+    participants.forEach((n, id) => scores.set(id, 0));
+    for (let i = 0; i < N_QUESTIONS; i++) {
+      votes[i].forEach((c, id) => {
+        if (c === cfg.ans[i]) scores.set(id, (scores.get(id) || 0) + 1);
+      });
+    }
+    const rows = [...scores.entries()]
+      .map(([id, s]) => ({ name: participants.get(id) || '?', score: s }))
+      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ja'));
+    let html = '<tr><th>順位</th><th>名前</th><th>正解数</th></tr>';
+    let rank = 0, prev = -1, shown = 0;
+    rows.forEach((r, idx) => {
+      if (r.score !== prev) { rank = idx + 1; prev = r.score; }
+      const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank + '位';
+      html += '<tr><td>' + medal + '</td><td>' + esc(r.name) + '</td>' +
+        '<td class="score">' + r.score + ' / ' + N_QUESTIONS + '</td></tr>';
+      shown++;
+    });
+    if (!shown) html += '<tr><td colspan="3" class="muted">参加者がいません</td></tr>';
+    $('rank-table').innerHTML = html;
+
+    const recap = $('answer-recap');
+    recap.innerHTML = '';
+    for (let i = 0; i < N_QUESTIONS; i++) {
+      const tally = [0, 0, 0, 0];
+      votes[i].forEach((c) => { tally[c]++; });
+      const d = document.createElement('p');
+      d.innerHTML = '<b>第' + (i + 1) + '問</b>: 正解 「' + esc(cfg.models[cfg.ans[i]]) + '」 ' +
+        '<span class="muted">(正解者 ' + tally[cfg.ans[i]] + '人)</span>';
+      recap.appendChild(d);
+    }
+  }
+
+  /* ---------- ボタン類 ---------- */
+  $('regen-room').addEventListener('click', () => {
+    if (!confirm('ルームコードを作り直します。よろしいですか?')) return;
+    room = genRoomCode();
+    localStorage.setItem('vg_p_room', room);
+    location.reload();
+  });
+
+  $('test-conn').addEventListener('click', async () => {
+    const r = $('test-result');
+    r.textContent = '送信中…';
+    const got = new Promise((resolve) => {
+      pongWaiter = resolve;
+      setTimeout(() => resolve(false), 6000);
+    });
+    const sent = await publish(room, { t: 'ping', id: 'presenter' });
+    if (!sent) { r.textContent = '❌ 送信できません。このネットワークから ntfy.sh に接続できない可能性があります。'; return; }
+    const ok = await got;
+    r.textContent = ok !== false
+      ? '✅ 送受信OK!このネットワークで動作します。'
+      : '⚠️ 送信はできましたが受信確認がとれません。ページを再読み込みして再度お試しください。';
+  });
+
+  $('open-lobby').addEventListener('click', () => {
+    phase = 'lobby'; q = 0;
+    broadcast(); renderView();
+  });
+  $('back-setup').addEventListener('click', () => { phase = 'setup'; renderView(); });
+  $('start-q1').addEventListener('click', () => {
+    q = 0; phase = 'vote';
+    broadcast(); renderView();
+  });
+  $('restart').addEventListener('click', () => {
+    if (!confirm('新しいルームを作成して最初からやり直します。参加者は再度QRコードの読み取りが必要です。')) return;
+    localStorage.setItem('vg_p_room', genRoomCode());
+    localStorage.setItem('vg_p_g', String(g + 1));
+    location.reload();
+  });
+
+  /* ---------- 初期化 ---------- */
+  $('room-label').textContent = room;
+  $('room-label2').textContent = room;
+  $('room-label3').textContent = room;
+  localStorage.setItem('vg_p_g', String(g));
+  renderSetup();
+  renderView();
+  connect();
+})();
+</script>
+</body>
+</html>

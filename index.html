@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>AI画像クイズ - 投票</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <h1>🎨 AI画像クイズ</h1>
+    <span class="room" id="room-label"></span>
+    <span class="spacer"></span>
+    <span id="conn-dot" title="未接続"></span>
+  </header>
+
+  <!-- 参加(名前入力) -->
+  <section id="view-join" class="panel">
+    <h2>クイズに参加する</h2>
+    <div id="room-input-block" class="hidden">
+      <label class="field" for="room-input">ルームコード</label>
+      <input type="text" id="room-input" placeholder="例: ABC123" autocapitalize="characters" autocomplete="off">
+    </div>
+    <label class="field" for="name-input">ニックネーム</label>
+    <input type="text" id="name-input" maxlength="12" placeholder="例: たろう" autocomplete="off">
+    <div class="controls">
+      <button class="primary" id="join-btn" style="width:100%">参加する</button>
+    </div>
+  </section>
+
+  <!-- 待機 -->
+  <section id="view-wait" class="panel center hidden">
+    <h2>参加しました 🎉</h2>
+    <p class="muted">クイズが始まるまでお待ちください。</p>
+    <p class="big" id="wait-name"></p>
+  </section>
+
+  <!-- 出題・投票 -->
+  <section id="view-quiz" class="hidden">
+    <div class="panel">
+      <div class="big" id="q-title"></div>
+      <p class="muted">この画像を生成したAIモデルはどれ?</p>
+      <img class="quiz-img" id="q-img" alt="クイズ画像">
+      <div id="result-banner" class="result-banner hidden"></div>
+      <div class="choices" id="choices"></div>
+      <p class="muted center" id="vote-note" style="margin-top:10px"></p>
+    </div>
+  </section>
+
+  <!-- 最終結果 -->
+  <section id="view-end" class="panel center hidden">
+    <h2>🏁 結果発表</h2>
+    <p class="big" id="end-score"></p>
+    <p id="end-message"></p>
+    <p class="muted">画面前方の発表をご覧ください!</p>
+  </section>
+</div>
+
+<script src="common.js"></script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  let room = (new URLSearchParams(location.search).get('room') || '').trim().toUpperCase();
+  let clientId = localStorage.getItem('vg_id');
+  if (!clientId) { clientId = genClientId(); localStorage.setItem('vg_id', clientId); }
+  let name = localStorage.getItem('vg_name') || '';
+  let joined = false;
+  let st = null;            // 最新の司会者状態
+  let myVotes = { g: -1, votes: {} };
+
+  function votesKey() { return 'vg_votes_' + room; }
+  function loadVotes(g) {
+    try { myVotes = JSON.parse(localStorage.getItem(votesKey())) || { g: -1, votes: {} }; }
+    catch (e) { myVotes = { g: -1, votes: {} }; }
+    if (myVotes.g !== g) myVotes = { g: g, votes: {} };
+  }
+  function saveVotes() { localStorage.setItem(votesKey(), JSON.stringify(myVotes)); }
+
+  function show(id) {
+    ['view-join', 'view-wait', 'view-quiz', 'view-end'].forEach((v) =>
+      $(v).classList.toggle('hidden', v !== id));
+  }
+
+  /* ---- 参加フォーム ---- */
+  if (!room) $('room-input-block').classList.remove('hidden');
+  $('name-input').value = name;
+
+  $('join-btn').addEventListener('click', async () => {
+    if (!room) {
+      room = $('room-input').value.trim().toUpperCase();
+      if (!room) { alert('ルームコードを入力してください'); return; }
+    }
+    name = $('name-input').value.trim() || 'ゲスト' + clientId.slice(0, 3).toUpperCase();
+    localStorage.setItem('vg_name', name);
+    $('room-label').textContent = room;
+    $('wait-name').textContent = name + ' さん';
+    joined = true;
+    show('view-wait');
+    connect();
+    publish(room, { t: 'j', id: clientId, n: name });
+  });
+
+  /* ---- 受信処理 ---- */
+  function connect() {
+    subscribe(room, (msg) => {
+      if (msg.t === 's' && (!st || msg.v >= st.v)) {
+        st = msg;
+        loadVotes(st.g);
+        render();
+      }
+    }, setConnDot);
+  }
+
+  function render() {
+    if (!joined || !st) return;
+    if (st.phase === 'lobby') { show('view-wait'); return; }
+    if (st.phase === 'end') { renderEnd(); return; }
+    renderQuiz();
+  }
+
+  function renderQuiz() {
+    show('view-quiz');
+    const q = st.q;
+    const cfg = st.cfg || {};
+    const models = cfg.models || DEFAULT_MODELS;
+    $('q-title').textContent = '第' + (q + 1) + '問';
+    const img = $('q-img');
+    if (cfg.imgs && cfg.imgs[q]) { img.src = cfg.imgs[q]; img.style.display = ''; }
+    else { img.style.display = 'none'; }
+
+    const mine = myVotes.votes[q];
+    const box = $('choices');
+    box.innerHTML = '';
+    models.forEach((m, i) => {
+      const b = document.createElement('button');
+      b.className = 'choice-btn';
+      b.innerHTML = '<span class="badge" style="background:' + CHOICE_COLORS[i] + '">' +
+        'ABCD'[i] + '</span><span>' + esc(m) + '</span>';
+      if (mine === i) b.classList.add('selected');
+      if (st.phase === 'reveal') {
+        if (i === st.a) b.classList.add('correct');
+        else if (mine === i) b.classList.add('wrong-selected');
+        b.disabled = true;
+      } else if (st.phase === 'closed') {
+        b.disabled = true;
+      } else {
+        b.addEventListener('click', () => vote(q, i));
+      }
+      box.appendChild(b);
+    });
+
+    const note = $('vote-note');
+    const banner = $('result-banner');
+    banner.classList.add('hidden');
+    if (st.phase === 'vote') {
+      note.textContent = mine == null
+        ? 'タップして投票!(締め切りまで変更できます)'
+        : '投票済み: ' + 'ABCD'[mine] + '(タップで変更できます)';
+    } else if (st.phase === 'closed') {
+      note.textContent = '投票を締め切りました。正解発表をお待ちください…';
+    } else if (st.phase === 'reveal') {
+      note.textContent = '正解は「' + esc(models[st.a]) + '」でした!';
+      banner.classList.remove('hidden');
+      banner.className = 'result-banner ' + (mine === st.a ? 'ok' : 'ng');
+      banner.textContent = mine == null ? '未投票でした' : (mine === st.a ? '⭕ 正解!' : '❌ ざんねん…');
+    }
+  }
+
+  async function vote(q, c) {
+    if (!st || st.phase !== 'vote' || st.q !== q) return;
+    myVotes.votes[q] = c;
+    saveVotes();
+    renderQuiz();
+    const ok = await publish(room, { t: 'v', g: st.g, q: q, c: c, id: clientId, n: name });
+    if (!ok) {
+      $('vote-note').textContent = '⚠️ 送信に失敗しました。もう一度タップしてください。';
+    }
+  }
+
+  function renderEnd() {
+    show('view-end');
+    const ans = st.ans || [];
+    let score = 0;
+    ans.forEach((a, q) => { if (myVotes.votes[q] === a) score++; });
+    $('end-score').textContent = score + ' / ' + ans.length + ' 問正解';
+    $('end-message').textContent =
+      score === ans.length ? '🏆 全問正解!すばらしい!' :
+      score >= ans.length - 1 ? '✨ おしい!あと一歩!' :
+      score > 0 ? '👏 おつかれさまでした!' :
+      '🍵 AIの進化、恐るべし…';
+  }
+})();
+</script>
+</body>
+</html>

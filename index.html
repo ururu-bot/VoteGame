@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+  <title>まいにちスタンプ</title>
+  <meta name="description" content="こどもの毎日の勉強を、スタンプで応援するアプリ" />
+  <meta name="theme-color" content="#7c5cff" />
+
+  <!-- PWA / iPhoneホーム画面追加 -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="スタンプ" />
+
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- ============ プロフィール選択 ============ -->
+  <section id="screen-select" class="screen">
+    <div class="select-wrap">
+      <h1 class="select-title">まいにち<br />スタンプ</h1>
+      <p class="select-sub">だれのスタンプかな？</p>
+      <div id="profile-cards" class="profile-cards"></div>
+      <button id="btn-open-settings-from-select" class="link-btn">⚙️ 設定（おうちの人）</button>
+    </div>
+  </section>
+
+  <!-- ============ メイン ============ -->
+  <section id="screen-main" class="screen hidden">
+    <header class="app-header">
+      <button id="btn-switch-profile" class="header-btn" aria-label="ユーザー切替">
+        <span id="header-avatar" class="header-avatar">🙂</span>
+        <span id="header-name" class="header-name">なまえ</span>
+        <span class="switch-caret">▾</span>
+      </button>
+      <div class="header-level">
+        <span class="lv-label">Lv.<span id="header-level">1</span></span>
+        <div class="xp-bar"><div id="header-xp" class="xp-fill"></div></div>
+      </div>
+      <button id="btn-open-settings" class="header-btn icon-only" aria-label="設定">⚙️</button>
+    </header>
+
+    <main class="app-main">
+      <!-- --- 今日タブ --- -->
+      <div id="tab-today" class="tab-panel">
+        <div class="today-hero">
+          <p id="today-date" class="today-date"></p>
+          <div class="ring-wrap">
+            <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="ring-bg" cx="60" cy="60" r="52" />
+              <circle id="ring-fill" class="ring-fg" cx="60" cy="60" r="52" />
+            </svg>
+            <div class="ring-center">
+              <span id="ring-count" class="ring-count">0/0</span>
+              <span class="ring-label">きょう</span>
+            </div>
+          </div>
+          <p id="today-message" class="today-message">きょうもがんばろう！</p>
+          <div class="streak-chip">🔥 れんぞく <b id="streak-days">0</b> にち</div>
+        </div>
+
+        <div id="task-list" class="task-list"></div>
+        <p class="task-hint">タップしてスタンプ！ もういちどタップでとりけし</p>
+      </div>
+
+      <!-- --- カレンダータブ --- -->
+      <div id="tab-calendar" class="tab-panel hidden">
+        <div class="cal-summary">
+          <div class="sum-card">
+            <span class="sum-num" id="sum-week">0</span>
+            <span class="sum-lbl">今週</span>
+            <div class="mini-bar"><div id="week-bar" class="mini-fill"></div></div>
+            <span class="sum-goal" id="week-goal-lbl">/ 5にち</span>
+          </div>
+          <div class="sum-card">
+            <span class="sum-num" id="sum-month">0</span>
+            <span class="sum-lbl">今月</span>
+            <div class="mini-bar"><div id="month-bar" class="mini-fill"></div></div>
+            <span class="sum-goal" id="month-goal-lbl">/ 20にち</span>
+          </div>
+          <div class="sum-card">
+            <span class="sum-num" id="sum-total">0</span>
+            <span class="sum-lbl">ぜんぶ</span>
+            <span class="sum-goal">スタンプ</span>
+          </div>
+        </div>
+
+        <div class="cal-head">
+          <button id="cal-prev" class="cal-nav">‹</button>
+          <h2 id="cal-title" class="cal-title">2026年 7月</h2>
+          <button id="cal-next" class="cal-nav">›</button>
+        </div>
+        <div class="cal-grid-head">
+          <span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span class="sat">土</span><span class="sun">日</span>
+        </div>
+        <div id="cal-grid" class="cal-grid"></div>
+      </div>
+
+      <!-- --- ごほうびタブ --- -->
+      <div id="tab-reward" class="tab-panel hidden">
+        <h2 class="section-title">ごほうびメダル 🏅</h2>
+        <p class="reward-sub"><b id="badge-count">0</b> こ ゲットしたよ！</p>
+        <div id="badge-grid" class="badge-grid"></div>
+      </div>
+    </main>
+
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-tab="today"><span class="nav-ico">🌟</span><span>きょう</span></button>
+      <button class="nav-btn" data-tab="calendar"><span class="nav-ico">📅</span><span>カレンダー</span></button>
+      <button class="nav-btn" data-tab="reward"><span class="nav-ico">🏅</span><span>ごほうび</span></button>
+    </nav>
+  </section>
+
+  <!-- ============ 設定（おうちの人） ============ -->
+  <section id="screen-settings" class="screen hidden">
+    <header class="app-header settings-header">
+      <button id="btn-close-settings" class="header-btn">‹ もどる</button>
+      <span class="header-name">設定</span>
+      <span class="header-btn icon-only" aria-hidden="true"></span>
+    </header>
+    <main class="app-main settings-main">
+      <div class="settings-tabs">
+        <button class="set-tab active" data-setprofile="">ユーザー</button>
+      </div>
+
+      <div class="set-section">
+        <h3 class="set-h">👦👧 ユーザー</h3>
+        <div id="settings-profiles"></div>
+      </div>
+
+      <div class="set-section">
+        <h3 class="set-h">📝 タスク・目標</h3>
+        <p class="set-note">ユーザーをえらんで、その子のタスクを編集します。</p>
+        <div class="profile-picker" id="settings-profile-picker"></div>
+        <div id="settings-tasks"></div>
+        <div class="goal-row">
+          <label>週の目標（達成する日数）
+            <input type="number" id="goal-weekly" min="1" max="7" />
+          </label>
+          <label>月の目標（達成する日数）
+            <input type="number" id="goal-monthly" min="1" max="31" />
+          </label>
+        </div>
+      </div>
+
+      <div class="set-section">
+        <h3 class="set-h">💾 データ</h3>
+        <div class="data-btns">
+          <button id="btn-export" class="ghost-btn">バックアップを書き出す</button>
+          <button id="btn-import" class="ghost-btn">バックアップを読み込む</button>
+          <button id="btn-reset" class="ghost-btn danger">ぜんぶリセット</button>
+        </div>
+        <input type="file" id="import-file" accept="application/json" hidden />
+        <p class="set-note">データはこのブラウザの中だけに保存されます（サーバーには送られません）。子ども2人がそれぞれのiPhoneで使う場合は、各iPhoneで設定してください。</p>
+      </div>
+    </main>
+  </section>
+
+  <!-- お祝いオーバーレイ -->
+  <div id="celebrate" class="celebrate hidden" aria-hidden="true">
+    <div class="celebrate-inner">
+      <div id="celebrate-emoji" class="celebrate-emoji">🎉</div>
+      <div id="celebrate-title" class="celebrate-title">きょうのもくひょう<br />たっせい！</div>
+      <div id="celebrate-sub" class="celebrate-sub"></div>
+      <button id="celebrate-close" class="celebrate-btn">やったー！</button>
+    </div>
+    <canvas id="confetti" class="confetti"></canvas>
+  </div>
+
+  <!-- トースト -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
